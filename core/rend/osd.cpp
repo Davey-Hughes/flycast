@@ -24,8 +24,19 @@
 u32 vmu_lcd_data[8][48 * 32];
 bool vmu_lcd_status[8];
 u64 vmuLastChanged[8];
-#ifndef LIBRETRO
 static std::mutex vmuMutex;
+#if defined(LIBRETRO) || defined(TEST_BUILD)
+static u8 vmu_lcd_mono[8][48 * 32];
+static bool vmu_lcd_written[8];
+static u64 vmu_lcd_generation[8];
+
+static void clearVmuMonoLocked()
+{
+	memset(vmu_lcd_written, 0, sizeof(vmu_lcd_written));
+	memset(vmu_lcd_mono, 0, sizeof(vmu_lcd_mono));
+	for (size_t i = 0; i < std::size(vmu_lcd_generation); i++)
+		++vmu_lcd_generation[i];
+}
 #endif
 
 void push_vmu_screen(int bus_id, int bus_port, u8* buffer)
@@ -33,8 +44,11 @@ void push_vmu_screen(int bus_id, int bus_port, u8* buffer)
 	int vmu_id = bus_id * 2 + bus_port;
 	if (vmu_id < 0 || vmu_id >= (int)std::size(vmu_lcd_data))
 		return;
-#ifndef LIBRETRO
 	std::lock_guard<std::mutex> _(vmuMutex);
+#if defined(LIBRETRO) || defined(TEST_BUILD)
+	memcpy(vmu_lcd_mono[vmu_id], buffer, sizeof(vmu_lcd_mono[vmu_id]));
+	vmu_lcd_written[vmu_id] = true;
+	++vmu_lcd_generation[vmu_id];
 #endif
 	u32 *p = &vmu_lcd_data[vmu_id][0];
 	for (int i = 0; i < (int)std::size(vmu_lcd_data[vmu_id]); i++, buffer++)
@@ -64,6 +78,49 @@ u64 getVmuScreen(int vmu_id, u32 *dst)
 	return vmuLastChanged[vmu_id];
 }
 #endif
+
+#if defined(LIBRETRO) || defined(TEST_BUILD)
+bool getVmuMonoScreen(int vmu_id, u8 dst[48 * 32], u64 &generation)
+{
+	if (vmu_id < 0 || vmu_id >= (int)std::size(vmu_lcd_mono))
+		return false;
+	std::lock_guard<std::mutex> _(vmuMutex);
+	if (!vmu_lcd_written[vmu_id])
+		return false;
+	if (generation != vmu_lcd_generation[vmu_id])
+	{
+		memcpy(dst, vmu_lcd_mono[vmu_id], sizeof(vmu_lcd_mono[vmu_id]));
+		generation = vmu_lcd_generation[vmu_id];
+	}
+	return true;
+}
+
+void clearVmuWritten()
+{
+	std::lock_guard<std::mutex> _(vmuMutex);
+	clearVmuMonoLocked();
+}
+
+void clearVmuWritten(int vmu_id)
+{
+	if (vmu_id < 0 || vmu_id >= (int)std::size(vmu_lcd_mono))
+		return;
+	std::lock_guard<std::mutex> _(vmuMutex);
+	vmu_lcd_written[vmu_id] = false;
+	memset(vmu_lcd_mono[vmu_id], 0, sizeof(vmu_lcd_mono[vmu_id]));
+	++vmu_lcd_generation[vmu_id];
+}
+#endif
+
+void blankVmus()
+{
+	std::lock_guard<std::mutex> _(vmuMutex);
+	memset(vmu_lcd_data, 0, sizeof(vmu_lcd_data));
+	memset(vmuLastChanged, 0, sizeof(vmuLastChanged));
+#if defined(LIBRETRO) || defined(TEST_BUILD)
+	clearVmuMonoLocked();
+#endif
+}
 
 static const int lightgunCrosshairData[16 * 16] =
 {

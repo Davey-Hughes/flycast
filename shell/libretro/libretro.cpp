@@ -111,6 +111,7 @@ constexpr char slash = '/';
 #include "libretro_core_option_defines.h"
 #include "libretro_core_options.h"
 #include "vmu_xhair.h"
+#include "vmu_views.h"
 
 extern void retro_audio_init(void);
 extern void retro_audio_deinit(void);
@@ -143,6 +144,12 @@ static bool textureUpscaleEnabled = false;
 #endif
 static bool vmuScreenSettingsShown = true;
 static bool lightgunSettingsShown = true;
+static VmuViews vmuViews;
+static bool vmuDisplayOption[4] = {};
+static bool vmuViewsOptionsHidden = false;
+static u8 vmuMonoCache[4][VMU_SCREEN_WIDTH * VMU_SCREEN_HEIGHT];
+static u64 vmuMonoGen[4] = {};
+static bool vmuSlot1Present[4] = {};
 
 u32 kcode[4] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
 u16 rt[4];
@@ -366,6 +373,11 @@ void retro_init()
 {
 	first_run = true;
 	memset(device_type, -1, sizeof(device_type));
+	vmuViews.reset();
+	vmuViewsOptionsHidden = false;
+	memset(vmuDisplayOption, 0, sizeof(vmuDisplayOption));
+	memset(vmuMonoGen, 0, sizeof(vmuMonoGen));
+	memset(vmuSlot1Present, 0, sizeof(vmuSlot1Present));
 	
 	// Logging
 	struct retro_log_callback log;
@@ -438,11 +450,44 @@ void retro_deinit()
 #endif
 	vmuScreenSettingsShown = true;
 	lightgunSettingsShown = true;
+	vmuViews.reset();
+	vmuViewsOptionsHidden = false;
+	memset(vmuDisplayOption, 0, sizeof(vmuDisplayOption));
+	memset(vmuMonoGen, 0, sizeof(vmuMonoGen));
+	memset(vmuSlot1Present, 0, sizeof(vmuSlot1Present));
 	libretro_vsync_swap_interval = 1;
 	libretro_detect_vsync_swap_interval = false;
 	LogManager::Shutdown();
 
 	retro_audio_deinit();
+}
+
+static void applyVmuOverlayStatus()
+{
+	for (int i = 0; i < 4; i++)
+		vmu_lcd_status[i * 2] = !vmuViews.isActive()
+			&& vmuDisplayOption[i]
+			&& config::MapleExpansionDevices[i][0] == MDT_SegaVMU;
+}
+
+static void setVmuOverlayOptionsVisibility(bool visible)
+{
+	struct retro_core_option_display option_display;
+	option_display.visible = visible;
+	for (unsigned i = 0; i < 4; i++)
+	{
+		char key[256];
+		option_display.key = key;
+
+		snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_display");
+		environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+		snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_position");
+		environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+		snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_size_mult");
+		environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+		snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_opacity");
+		environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+	}
 }
 
 static bool set_variable_visibility(void)
@@ -497,23 +542,16 @@ static bool set_variable_visibility(void)
 		option_display.key = CORE_OPTION_NAME "_upnp";
 		environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
 
+		option_display.visible = platformIsDreamcast;
 		vmuScreenSettingsShown = option_display.visible;
 		for (unsigned i = 0; i < 4; i++)
 		{
 			char key[256];
 			option_display.key = key;
 
-			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_display");
-			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
-			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_position");
-			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
-			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_size_mult");
-			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
 			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_pixel_on_color");
 			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
 			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_pixel_off_color");
-			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
-			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_opacity");
 			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
 		}
 
@@ -638,9 +676,20 @@ static bool set_variable_visibility(void)
 		updated = true;
 	}
 
-	// If categories are supported, no further action is required
+	bool vmuViewsHidden = vmuViews.isActive();
+	bool vmuViewsChanged = (vmuViewsHidden != vmuViewsOptionsHidden);
+
+	// If categories are supported, update VMU overlay option visibility and return
 	if (categoriesSupported)
+	{
+		if (first_run || (platformIsDreamcast != platformWasDreamcast) || vmuViewsChanged)
+		{
+			setVmuOverlayOptionsVisibility(platformIsDreamcast && !vmuViewsHidden);
+			vmuViewsOptionsHidden = vmuViewsHidden;
+			updated = true;
+		}
 		return updated;
+	}
 
 	// Show/hide VMU screen options
 	bool vmuScreenSettingsWereShown = vmuScreenSettingsShown;
@@ -656,29 +705,23 @@ static bool set_variable_visibility(void)
 	else
 		vmuScreenSettingsShown = false;
 
-	if (first_run || (vmuScreenSettingsShown != vmuScreenSettingsWereShown))
+	if (first_run || (platformIsDreamcast != platformWasDreamcast) || (vmuScreenSettingsShown != vmuScreenSettingsWereShown) || vmuViewsChanged)
 	{
-		option_display.visible = vmuScreenSettingsShown;
+		setVmuOverlayOptionsVisibility(vmuScreenSettingsShown && !vmuViewsHidden);
 
+		option_display.visible = vmuScreenSettingsShown;
 		for (unsigned i = 0; i < 4; i++)
 		{
 			char key[256];
 			option_display.key = key;
 
-			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_display");
-			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
-			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_position");
-			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
-			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_size_mult");
-			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
 			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_pixel_on_color");
 			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
 			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_pixel_off_color");
 			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
-			snprintf(key, sizeof(key), "%s%u%s", CORE_OPTION_NAME "_vmu", i + 1, "_screen_opacity");
-			environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
 		}
 
+		vmuViewsOptionsHidden = vmuViewsHidden;
 		updated = true;
 	}
 
@@ -846,6 +889,7 @@ static void update_variables(bool first_startup)
 		// Don't do this at startup because we don't know the system type yet
 		// and the VMUs haven't been created anyway
 		maple_ReconnectDevices();
+		clearVmuWritten();
 	}
 
 	var.key = CORE_OPTION_NAME "_screen_rotation";
@@ -1105,7 +1149,7 @@ static void update_variables(bool first_startup)
 										| (lightgun_palette[lightgun_params[i].colour * 3 + 2] << 16)
 										| 0xff000000;
 
-		vmu_lcd_status[i * 2] = false;
+		vmuDisplayOption[i] = false;
 		vmuLastChanged[i * 2] = getTimeMs();
 		vmu_screen_params[i].vmu_screen_position = UPPER_LEFT;
 		vmu_screen_params[i].vmu_screen_size_mult = 1;
@@ -1119,9 +1163,8 @@ static void update_variables(bool first_startup)
 
 		snprintf(key, sizeof(key), CORE_OPTION_NAME "_vmu%d_screen_display", i+1);
 
-		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp("enabled", var.value)
-				&& config::MapleExpansionDevices[i][0] == MDT_SegaVMU)
-			vmu_lcd_status[i * 2] = true;
+		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp("enabled", var.value))
+			vmuDisplayOption[i] = true;
 
 		snprintf(key, sizeof(key), CORE_OPTION_NAME "_vmu%d_screen_position", i+1);
 
@@ -1200,6 +1243,7 @@ static void update_variables(bool first_startup)
 		}
 	}
 
+	applyVmuOverlayStatus();
 	set_variable_visibility();
 
 	if (!first_startup)
@@ -1291,6 +1335,12 @@ void retro_run()
 		return;
 	}
 
+	if (vmuViews.updateStatus(environ_cb, settings.platform.isConsole()))
+	{
+		applyVmuOverlayStatus();
+		set_variable_visibility();
+	}
+
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
 	if (isOpenGL(config::RendererType))
 		glsm_ctl(GLSM_CTL_STATE_BIND, nullptr);
@@ -1344,6 +1394,27 @@ void retro_run()
 		setAVInfo(avinfo);
 		environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &avinfo);
 	}
+
+	VmuPortInput vmuInputs[VmuViews::kPortCount] = {};
+	if (vmuViews.isActive())
+	{
+		for (unsigned p = 0; p < VmuViews::kPortCount; p++)
+		{
+			vmuInputs[p].slot1HasVmu = (config::MapleExpansionDevices[p][0] == MDT_SegaVMU);
+			if (vmuInputs[p].slot1HasVmu)
+			{
+				vmuInputs[p].written = getVmuMonoScreen(p * 2, vmuMonoCache[p], vmuMonoGen[p]);
+				vmuInputs[p].monoPixels = vmuInputs[p].written ? vmuMonoCache[p] : nullptr;
+			}
+			vmuInputs[p].onR = vmu_screen_params[p].vmu_pixel_on_R;
+			vmuInputs[p].onG = vmu_screen_params[p].vmu_pixel_on_G;
+			vmuInputs[p].onB = vmu_screen_params[p].vmu_pixel_on_B;
+			vmuInputs[p].offR = vmu_screen_params[p].vmu_pixel_off_R;
+			vmuInputs[p].offG = vmu_screen_params[p].vmu_pixel_off_G;
+			vmuInputs[p].offB = vmu_screen_params[p].vmu_pixel_off_B;
+		}
+	}
+	vmuViews.submitMap(environ_cb, framebufferWidth, framebufferHeight, framebufferAspectRatio, vmuInputs);
 
 	video_cb(is_dupe ? 0 : RETRO_HW_FRAME_BUFFER_VALID, framebufferWidth, framebufferHeight, 0);
 
@@ -2209,7 +2280,7 @@ static bool set_dx11_hw_render()
 {
 #ifdef HAVE_D3D11
 	retro_hw_render_callback hw_render_{};
-	hw_render_.context_type = RETRO_HW_CONTEXT_DIRECT3D;
+	hw_render_.context_type = RETRO_HW_CONTEXT_D3D11;
 	hw_render_.version_major = 11;
 	hw_render_.version_minor = 0;
 	hw_render_.context_reset = dx11_context_reset;
@@ -2238,6 +2309,10 @@ bool retro_load_game(const struct retro_game_info *game)
 		return false;
 	}
 #endif
+
+	vmuViews.reset();
+	memset(vmuMonoGen, 0, sizeof(vmuMonoGen));
+	memset(vmuSlot1Present, 0, sizeof(vmuSlot1Present));
 
 	bool boot_to_bios = false;
 	if (game != nullptr && game->path != nullptr && game->path[0] != '\0')
@@ -2382,7 +2457,7 @@ bool retro_load_game(const struct retro_game_info *game)
 	{
 		foundRenderApi = set_vulkan_hw_render();
 	}
-	else if (preferred == RETRO_HW_CONTEXT_DIRECT3D)
+	else if (preferred == RETRO_HW_CONTEXT_D3D11)
 	{
 		foundRenderApi = set_dx11_hw_render();
 	}
@@ -2465,6 +2540,9 @@ void retro_unload_game()
 	disk_paths.clear();
 	disk_labels.clear();
 	blankVmus();
+	vmuViews.reset();
+	memset(vmuMonoGen, 0, sizeof(vmuMonoGen));
+	memset(vmuSlot1Present, 0, sizeof(vmuSlot1Present));
 }
 
 
@@ -2540,6 +2618,7 @@ bool retro_unserialize(const void * data, size_t size)
 
 	try {
 		Deserializer deser(data, size);
+		clearVmuWritten();
 		emu.loadstate(deser);
 	    retro_audio_flush_buffer();
 		if (!first_run)
@@ -2697,6 +2776,16 @@ static void refresh_devices(bool first_startup)
       mcfg_DestroyDevices();
       mcfg_CreateDevices();
    }
+
+   for (int i = 0; i < 4; i++)
+   {
+      const bool hasVmu = (config::MapleExpansionDevices[i][0] == MDT_SegaVMU);
+      if (!hasVmu || !vmuSlot1Present[i])
+         clearVmuWritten(i * 2);
+      vmuSlot1Present[i] = hasVmu;
+   }
+
+   applyVmuOverlayStatus();
 }
 
 // API version (to detect version mismatch)

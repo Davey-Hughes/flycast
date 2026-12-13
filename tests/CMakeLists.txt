@@ -44,6 +44,8 @@ target_sources(${PROJECT_NAME} PRIVATE
         src/input/InputMappingConfigFileTest.cpp
         src/input/InputSetTest.cpp
         src/input/SDLControllerMappingTest.cpp
+        src/libretro/VmuViewsTest.cpp
+        ../shell/libretro/vmu_views.cpp
         src/oslib/I18nTest.cpp
         src/rend/FramebufferWriteTest.cpp
         src/rend/opengl/GlShaderTest.cpp
@@ -54,3 +56,9 @@ target_sources(${PROJECT_NAME} PRIVATE
         src/util/PeriodicThreadTest.cpp
         src/util/TsQueueTest.cpp
         src/util/WorkerThreadTest.cpp)
+set_source_files_properties(
+        src/libretro/VmuViewsTest.cpp
+        ../shell/libretro/vmu_views.cpp
+        TARGET_DIRECTORY ${PROJECT_NAME}
+        PROPERTIES INCLUDE_DIRECTORIES
+        "${PROJECT_SOURCE_DIR}/core/deps/libretro-common/include;${PROJECT_SOURCE_DIR}/shell/libretro")

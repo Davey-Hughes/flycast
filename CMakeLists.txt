@@ -1036,6 +1036,8 @@ if(LIBRETRO)
 		shell/libretro/option.cpp
 		shell/libretro/oslib.cpp
 		shell/libretro/storage.cpp
+		shell/libretro/vmu_views.cpp
+		shell/libretro/vmu_views.h
 		shell/libretro/vmu_xhair.cpp)
 	if(APPLE)
 		target_sources(${PROJECT_NAME} PRIVATE

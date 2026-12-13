@@ -30,6 +30,12 @@ void push_vmu_screen(int bus_id, int bus_port, u8* buffer);
 // Returns the last change timestamp, or 0 if the VMU screen isn't active.
 u64 getVmuScreen(int vmu_id, u32 *dst);
 #endif
+#if defined(LIBRETRO) || defined(TEST_BUILD)
+bool getVmuMonoScreen(int vmu_id, u8 dst[48 * 32], u64 &generation);
+void clearVmuWritten();
+void clearVmuWritten(int vmu_id);
+#endif
+void blankVmus();
 
 // Crosshair
 const u32 *getCrosshairTextureData();
@@ -53,10 +59,4 @@ static inline bool crosshairNeeded(int port)
 			return false;
 	}
 	return true;
-}
-
-static inline void blankVmus()
-{
-	memset(vmu_lcd_data, 0, sizeof(vmu_lcd_data));
-	memset(vmuLastChanged, 0, sizeof(vmuLastChanged));
 }
